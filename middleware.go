@@ -2,52 +2,54 @@ package clientauth
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"net/http"
 	"slices"
-	"strings"
+
+	"go.laravel.com/web"
 )
 
-type principalKey struct{}
+type credentialKey struct{}
 
-func FromContext(ctx context.Context) (Client, bool) {
-	client, ok := ctx.Value(principalKey{}).(Client)
-	return client, ok
+// Client returns the credential that authenticated the request, when a
+// Require middleware let it through.
+func Client(ctx context.Context) (Credential, bool) {
+	cred, ok := ctx.Value(credentialKey{}).(Credential)
+
+	return cred, ok
 }
 
-func (s Store) Require(scope string, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		scheme, secret, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-		if !ok || !strings.EqualFold(scheme, "Bearer") || secret == "" || len(r.Header.Values("Authorization")) != 1 {
-			problem(w, http.StatusUnauthorized)
-			return
-		}
-		client, err := s.lookup(r.Context(), secret)
-		if errors.Is(err, ErrInactive) {
-			problem(w, http.StatusUnauthorized)
-			return
-		}
-		if err != nil {
-			problem(w, http.StatusServiceUnavailable)
-			return
-		}
-		if !slices.Contains(client.Scopes, scope) {
-			problem(w, http.StatusForbidden)
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, client)))
-	})
+// Require authenticates the request's bearer secret and lets it through when
+// the credential holds every scope. Missing or failing secrets answer 401
+// and missing scopes 403, as problem details.
+func Require(scopes ...string) web.Middleware {
+	return requirement{scopes: scopes}
 }
 
-func problem(w http.ResponseWriter, status int) {
-	w.Header().Set("Content-Type", "application/problem+json")
-	if status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", "Bearer")
+// RequireType is Require for credentials of the given types only.
+func RequireType(types []string, scopes ...string) web.Middleware {
+	return requirement{types: types, scopes: scopes}
+}
+
+type requirement struct {
+	types  []string
+	scopes []string
+}
+
+func (m requirement) Handle(r *web.Request, next web.Next) *web.Response {
+	cred, err := From(r).Authenticate(r, r.BearerToken())
+	if err != nil {
+		return failure(err)
 	}
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(struct {
-		Title  string `json:"title"`
-		Status int    `json:"status"`
-	}{http.StatusText(status), status})
+	if (len(m.types) > 0 && !slices.Contains(m.types, cred.Type)) || !cred.Can(m.scopes...) {
+		return failure(ErrScope)
+	}
+
+	return next(r.WithContext(context.WithValue(r.Context(), credentialKey{}, cred)))
+}
+
+func failure(err error) *web.Response {
+	if res := Problem(err); res != nil {
+		return res
+	}
+
+	return web.Fail(err)
 }

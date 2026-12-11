@@ -1,4 +1,4 @@
-name: MySQL tests
+name: Tests
 on: [push, pull_request]
 permissions:
   contents: read
