@@ -1,0 +1,26 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: package_test
+      MYSQL_USER: test_runner
+      MYSQL_PASSWORD: test-only
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysql", "--protocol=TCP", "--host=127.0.0.1", "--user=test_runner", "--password=test-only", "package_test", "--execute=SELECT 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+  tests:
+    image: golang:1.27.3-bookworm@sha256:d9b6a1beb9474adc2a1ce842573639b44b2a0dd49b6669f51d3821baf9ec37c9
+    depends_on:
+      mysql:
+        condition: service_healthy
+    working_dir: /src
+    volumes:
+      - .:/src:ro
+    environment:
+      WRAPKIT_TEST_MYSQL_DSN: "test_runner:test-only@tcp(mysql:3306)/package_test"
+    command: ["go", "test", "-mod=readonly", "-race", "-count=1", "./..."]
